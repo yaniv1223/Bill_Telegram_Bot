@@ -8,6 +8,26 @@ from expense_bot.db import session_factory
 from expense_bot.models import Account, AccountMember, CategoryRule, Transaction, User
 
 
+def new_invite_code() -> str:
+    return secrets.token_hex(4)
+
+
+def summarize_rows(
+    rows: list[tuple[str, str, Decimal]],
+) -> tuple[Decimal, Decimal, list[tuple[str, Decimal]]]:
+    expense_total = Decimal(0)
+    income_total = Decimal(0)
+    by_category = []
+    for kind, category, total in rows:
+        if kind == "expense":
+            expense_total += total
+            by_category.append((category, total))
+        else:
+            income_total += total
+    by_category.sort(key=lambda row: row[1], reverse=True)
+    return expense_total, income_total, by_category
+
+
 async def get_or_create_user(session, telegram_id: int) -> User:
     result = await session.scalars(select(User).where(User.telegram_id == telegram_id))
     user = result.first()
@@ -47,7 +67,7 @@ async def create_invite_code(telegram_id: int) -> str:
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         if account.invite_code is None:
-            account.invite_code = secrets.token_hex(4)
+            account.invite_code = new_invite_code()
         code = account.invite_code
         await session.commit()
         return code
@@ -143,18 +163,7 @@ async def month_summary(
             .group_by(Transaction.kind, Transaction.category)
         )
         rows = result.all()
-
-    expense_total = Decimal(0)
-    income_total = Decimal(0)
-    by_category = []
-    for kind, category, total in rows:
-        if kind == "expense":
-            expense_total += total
-            by_category.append((category, total))
-        else:
-            income_total += total
-    by_category.sort(key=lambda row: row[1], reverse=True)
-    return expense_total, income_total, by_category
+    return summarize_rows(rows)
 
 
 async def recent_transactions(

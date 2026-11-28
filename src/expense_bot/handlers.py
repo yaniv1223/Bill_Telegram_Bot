@@ -1,15 +1,18 @@
 from decimal import Decimal
 
 from aiogram import Dispatcher, F
-from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
-    ReplyKeyboardRemove,
+    ReplyKeyboardMarkup,
 )
 
+from expense_bot.charts import expenses_pie_chart
 from expense_bot.db import session_factory
 from expense_bot.parsers import split_name_and_amount
 from expense_bot.repositories import (
@@ -30,22 +33,104 @@ awaiting_custom: dict[int, tuple[str, Decimal, str]] = {}
 
 CATEGORIES = ["אוכל", "תחבורה", "קניות", "אחר"]
 
+HELP_BUTTON = "עזרה"
+
 WELCOME_TEXT = (
     "היי! 👋 אני כאן כדי לעזור לך לדעת לאן הכסף הולך.\n"
     "\n"
-    "אז איך זה עובד?\n"
-    "כשרוצים להוסיף מידע למערכת:\n"
-    "1) מתחילים במילה שמורה: הוצאה או הכנסה\n"
-    "2) כותבים את השם\n"
-    "3) כותבים את הסכום\n"
-    "\n"
-    "לדוגמה:\n"
-    "💸 הוצאה קפה 15\n"
-    "💰 הכנסה משכורת 8000\n"
-    "\n"
-    "אם מדובר בהוצאה, צריך גם לבחור קטגוריה.\n"
-    "שימו לב: בלחיצה על האפשרות אחר, תוכלו להכניס קטגוריה באופן ידני."
+    "למטה יש כפתורים קבועים: סיכום, גרף, אחרונות, טעות ועזרה.\n"
+    "עכשיו נעשה סיור קצר, צעד אחרי צעד 👇"
 )
+
+TOUR_STEPS = [
+    (
+        "צעד 1 מתוך 6: הוספת הוצאה או הכנסה 💸\n"
+        "\n"
+        "כותבים: הוצאה או הכנסה, אחר כך שם, ואז סכום.\n"
+        "\n"
+        "לדוגמה:\n"
+        "הוצאה קפה 15\n"
+        "הכנסה משכורת 8000\n"
+        "\n"
+        "בהוצאה חדשה תתבקש לבחור קטגוריה. "
+        "בלחיצה על אחר אפשר לכתוב קטגוריה משלך. "
+        "בפעם הבאה אזכור אותה לבד."
+    ),
+    (
+        "צעד 2 מתוך 6: סיכום 📊\n"
+        "\n"
+        "לוחצים על הכפתור סיכום (או כותבים סיכום).\n"
+        "תקבל את סך ההוצאות וההכנסות של החודש, "
+        "וכמה הוצאת בכל קטגוריה."
+    ),
+    (
+        "צעד 3 מתוך 6: גרף 🥧\n"
+        "\n"
+        "לוחצים על הכפתור גרף.\n"
+        "תקבל תמונה של עוגה שמראה איך ההוצאות של החודש "
+        "מתחלקות בין הקטגוריות, עם אחוזים."
+    ),
+    (
+        "צעד 4 מתוך 6: אחרונות 🧾\n"
+        "\n"
+        "לוחצים על הכפתור אחרונות.\n"
+        "תראה את 10 התנועות האחרונות. "
+        "לחיצה על תנועה מוחקת אותה."
+    ),
+    (
+        "צעד 5 מתוך 6: טעות ↩️\n"
+        "\n"
+        "התבלבלת בהוצאה האחרונה? לוחצים על טעות.\n"
+        "התנועה האחרונה נמחקת, ואז פשוט כותבים אותה שוב נכון."
+    ),
+    (
+        "צעד 6 מתוך 6: חשבון משותף 👫\n"
+        "\n"
+        "רוצים לנהל הוצאות יחד? כותבים:\n"
+        "ליצור חשבון משותף\n"
+        "\n"
+        "תקבל קוד. השותף כותב לבוט:\n"
+        "להצטרף עם הקוד\n"
+    ),
+]
+
+TOUR_DONE_TEXT = (
+    "סיימנו את הסיור ✅\n"
+    "\n"
+    "הכפתורים מחכים לך למטה. "
+    "בכל רגע אפשר ללחוץ על עזרה כדי לראות את הסיור שוב."
+)
+
+
+def main_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text="סיכום"),
+                KeyboardButton(text="גרף"),
+                KeyboardButton(text="אחרונות"),
+                KeyboardButton(text="טעות"),
+            ],
+            [KeyboardButton(text=HELP_BUTTON)],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+def tour_keyboard(step: int) -> InlineKeyboardMarkup:
+    buttons = []
+    if step > 0:
+        buttons.append(
+            InlineKeyboardButton(text="⬅️ הקודם", callback_data=f"tour:{step - 1}")
+        )
+    if step < len(TOUR_STEPS) - 1:
+        buttons.append(
+            InlineKeyboardButton(text="הבא ➡️", callback_data=f"tour:{step + 1}")
+        )
+    else:
+        buttons.append(InlineKeyboardButton(text="סיום ✅", callback_data="tour:done"))
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
 
 
 def category_keyboard() -> InlineKeyboardMarkup:
@@ -117,25 +202,34 @@ async def category_chosen(callback: CallbackQuery) -> None:
 
 
 @dp.message(CommandStart())
-@dp.message(Command("help"))
 async def handle_start(message: Message) -> None:
-    await message.answer(WELCOME_TEXT, reply_markup=ReplyKeyboardRemove())
+    await message.answer(WELCOME_TEXT, reply_markup=main_keyboard())
+    await message.answer(TOUR_STEPS[0], reply_markup=tour_keyboard(0))
 
 
-@dp.message(Command("add"))
-async def add_handler(message: Message, command: CommandObject) -> None:
-    if command.args is None:
-        await message.answer("לדוגמה: /add קפה 15\n")
+@dp.message(Command("help"))
+@dp.message(F.text == HELP_BUTTON)
+async def handle_help(message: Message) -> None:
+    await message.answer(TOUR_STEPS[0], reply_markup=tour_keyboard(0))
+
+
+@dp.callback_query(F.data.startswith("tour:"))
+async def tour_step(callback: CallbackQuery) -> None:
+    if callback.message is None or callback.data is None:
+        await callback.answer()
         return
-    await save_transaction(message, command.args, "expense")
-
-
-@dp.message(Command("income"))
-async def income_handler(message: Message, command: CommandObject) -> None:
-    if command.args is None:
-        await message.answer("לדוגמה: /income משכורת 8000\n")
+    value = callback.data.removeprefix("tour:")
+    if value == "done":
+        await callback.message.edit_text(TOUR_DONE_TEXT)
+        await callback.message.answer("בהצלחה! 🙂", reply_markup=main_keyboard())
+        await callback.answer()
         return
-    await save_transaction(message, command.args, "income")
+    step = int(value)
+    if not 0 <= step < len(TOUR_STEPS):
+        await callback.answer()
+        return
+    await callback.message.edit_text(TOUR_STEPS[step], reply_markup=tour_keyboard(step))
+    await callback.answer()
 
 
 @dp.message(F.text.startswith("הוצאה "))
@@ -183,6 +277,16 @@ async def summary_handler(message: Message) -> None:
         lines.append("לפי קטגוריה:")
         lines.extend(f"{category}: {total:,.2f}" for category, total in by_category)
     await message.answer("\n".join(lines))
+
+
+@dp.message(F.text == "גרף")
+async def chart_handler(message: Message) -> None:
+    _, _, by_category = await month_summary(message.from_user.id)
+    if not by_category:
+        await message.answer("אין הוצאות החודש")
+        return
+    image = expenses_pie_chart(by_category)
+    await message.answer_photo(BufferedInputFile(image, filename="chart.png"))
 
 
 def recent_keyboard(
