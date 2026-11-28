@@ -1,3 +1,5 @@
+"""Telegram message and button handlers for the bot."""
+
 from decimal import Decimal
 
 from aiogram import Dispatcher, F
@@ -103,6 +105,7 @@ TOUR_DONE_TEXT = (
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
+    """Return the persistent keyboard with the main buttons."""
     return ReplyKeyboardMarkup(
         keyboard=[
             [
@@ -119,6 +122,7 @@ def main_keyboard() -> ReplyKeyboardMarkup:
 
 
 def tour_keyboard(step: int) -> InlineKeyboardMarkup:
+    """Return the back/next buttons for a tour step."""
     buttons = []
     if step > 0:
         buttons.append(
@@ -134,6 +138,7 @@ def tour_keyboard(step: int) -> InlineKeyboardMarkup:
 
 
 def category_keyboard() -> InlineKeyboardMarkup:
+    """Return inline buttons for choosing a category."""
     buttons = [
         InlineKeyboardButton(text=c, callback_data=f"cat:{c}") for c in CATEGORIES
     ]
@@ -141,11 +146,13 @@ def category_keyboard() -> InlineKeyboardMarkup:
 
 
 def confirmation_text(kind: str, name: str, price: Decimal) -> str:
+    """Return the message that confirms a saved transaction."""
     label = "הוצאה" if kind == "expense" else "הכנסה"
     return f"נוספה {label}: {name} בסכום של {price}"
 
 
 async def save_transaction(message: Message, text: str, kind: str) -> None:
+    """Parse the text and save it, asking for a category if unknown."""
     awaiting_custom.pop(message.from_user.id, None)
     if len(text.split()) < 2:
         await message.answer("חסר שם או סכום, בדוק את ההודעה שוב\n")
@@ -179,6 +186,7 @@ async def save_transaction(message: Message, text: str, kind: str) -> None:
 
 @dp.callback_query(F.data.startswith("cat:"))
 async def category_chosen(callback: CallbackQuery) -> None:
+    """Save the pending expense with the chosen category."""
     if callback.message is None or callback.data is None:
         await callback.answer()
         return
@@ -203,6 +211,7 @@ async def category_chosen(callback: CallbackQuery) -> None:
 
 @dp.message(CommandStart())
 async def handle_start(message: Message) -> None:
+    """Send the welcome message and start the tour."""
     await message.answer(WELCOME_TEXT, reply_markup=main_keyboard())
     await message.answer(TOUR_STEPS[0], reply_markup=tour_keyboard(0))
 
@@ -210,11 +219,13 @@ async def handle_start(message: Message) -> None:
 @dp.message(Command("help"))
 @dp.message(F.text == HELP_BUTTON)
 async def handle_help(message: Message) -> None:
+    """Show the tour again from the first step."""
     await message.answer(TOUR_STEPS[0], reply_markup=tour_keyboard(0))
 
 
 @dp.callback_query(F.data.startswith("tour:"))
 async def tour_step(callback: CallbackQuery) -> None:
+    """Move the tour to another step or finish it."""
     if callback.message is None or callback.data is None:
         await callback.answer()
         return
@@ -234,16 +245,19 @@ async def tour_step(callback: CallbackQuery) -> None:
 
 @dp.message(F.text.startswith("הוצאה "))
 async def expense_text_handler(message: Message) -> None:
+    """Save an expense written as free text."""
     await save_transaction(message, message.text.removeprefix("הוצאה "), "expense")
 
 
 @dp.message(F.text.startswith("הכנסה "))
 async def income_text_handler(message: Message) -> None:
+    """Save an income written as free text."""
     await save_transaction(message, message.text.removeprefix("הכנסה "), "income")
 
 
 @dp.message(F.text == "ליצור חשבון משותף")
 async def create_shared_account(message: Message) -> None:
+    """Send the invite code for sharing the account."""
     code = await create_invite_code(message.from_user.id)
     await message.answer(
         f"החשבון המשותף מוכן! 🎉\nהקוד להצטרפות: {code}\n"
@@ -253,6 +267,7 @@ async def create_shared_account(message: Message) -> None:
 
 @dp.message(F.text.startswith("להצטרף"))
 async def join_shared_account(message: Message) -> None:
+    """Join a shared account with an invite code."""
     parts = message.text.split()
     if len(parts) != 2:
         await message.answer("צריך לכתוב: להצטרף ואז הקוד, למשל: להצטרף 4821")
@@ -266,6 +281,7 @@ async def join_shared_account(message: Message) -> None:
 
 @dp.message(F.text == "סיכום")
 async def summary_handler(message: Message) -> None:
+    """Send the month summary."""
     expenses, income, by_category = await month_summary(message.from_user.id)
     lines = [
         "סיכום החודש:",
@@ -281,6 +297,7 @@ async def summary_handler(message: Message) -> None:
 
 @dp.message(F.text == "גרף")
 async def chart_handler(message: Message) -> None:
+    """Send a pie chart of this month's expenses."""
     _, _, by_category = await month_summary(message.from_user.id)
     if not by_category:
         await message.answer("אין הוצאות החודש")
@@ -292,6 +309,7 @@ async def chart_handler(message: Message) -> None:
 def recent_keyboard(
     rows: list[tuple[int, str | None, Decimal, str]],
 ) -> InlineKeyboardMarkup:
+    """Return one delete button per recent transaction."""
     buttons = []
     for transaction_id, note, amount, kind in rows:
         sign = "-" if kind == "expense" else "+"
@@ -308,6 +326,7 @@ def recent_keyboard(
 
 @dp.message(F.text == "אחרונות")
 async def recent_handler(message: Message) -> None:
+    """Send the latest transactions with delete buttons."""
     rows = await recent_transactions(message.from_user.id)
     if not rows:
         await message.answer("אין עדיין תנועות")
@@ -319,6 +338,7 @@ async def recent_handler(message: Message) -> None:
 
 @dp.callback_query(F.data.startswith("del:"))
 async def delete_chosen(callback: CallbackQuery) -> None:
+    """Delete the chosen transaction and refresh the list."""
     if callback.message is None or callback.data is None:
         await callback.answer()
         return
@@ -337,6 +357,7 @@ async def delete_chosen(callback: CallbackQuery) -> None:
 
 @dp.message(F.text == "טעות")
 async def undo_last_handler(message: Message) -> None:
+    """Delete the latest transaction and ask to enter it again."""
     rows = await recent_transactions(message.from_user.id, limit=1)
     if not rows:
         await message.answer("אין מה למחוק")
@@ -347,6 +368,7 @@ async def undo_last_handler(message: Message) -> None:
 
 @dp.message(F.text)
 async def custom_category_handler(message: Message) -> None:
+    """Save the pending expense with a typed custom category."""
     item = awaiting_custom.pop(message.from_user.id, None)
     if item is None:
         return

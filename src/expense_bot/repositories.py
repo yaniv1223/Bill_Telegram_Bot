@@ -1,3 +1,5 @@
+"""Read and write users, accounts, rules and transactions."""
+
 import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -9,12 +11,14 @@ from expense_bot.models import Account, AccountMember, CategoryRule, Transaction
 
 
 def new_invite_code() -> str:
+    """Return a new random invite code."""
     return secrets.token_hex(4)
 
 
 def summarize_rows(
     rows: list[tuple[str, str, Decimal]],
 ) -> tuple[Decimal, Decimal, list[tuple[str, Decimal]]]:
+    """Return expense total, income total and per-category expense sums."""
     expense_total = Decimal(0)
     income_total = Decimal(0)
     by_category = []
@@ -29,6 +33,7 @@ def summarize_rows(
 
 
 async def get_or_create_user(session, telegram_id: int) -> User:
+    """Return the user for this Telegram id, creating it if needed."""
     result = await session.scalars(select(User).where(User.telegram_id == telegram_id))
     user = result.first()
     if user is None:
@@ -39,6 +44,7 @@ async def get_or_create_user(session, telegram_id: int) -> User:
 
 
 async def get_or_create_account(session, telegram_id: int) -> Account:
+    """Return the user's account, creating a personal one if needed."""
     user = await get_or_create_user(session, telegram_id)
 
     result = await session.scalars(
@@ -64,6 +70,7 @@ async def get_or_create_account(session, telegram_id: int) -> Account:
 
 
 async def create_invite_code(telegram_id: int) -> str:
+    """Return the account invite code, creating it if needed."""
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         if account.invite_code is None:
@@ -74,6 +81,7 @@ async def create_invite_code(telegram_id: int) -> str:
 
 
 async def join_account(telegram_id: int, code: str) -> bool:
+    """Add the user to the account with this code; return False if not found."""
     async with session_factory() as session:
         result = await session.scalars(
             select(Account).where(Account.invite_code == code)
@@ -95,6 +103,7 @@ async def join_account(telegram_id: int, code: str) -> bool:
 
 
 async def find_category(session, user_id: int, word: str) -> str | None:
+    """Return the saved category for this word, or None."""
     result = await session.scalars(
         select(CategoryRule).where(
             CategoryRule.user_id == user_id, CategoryRule.word == word
@@ -114,6 +123,7 @@ async def save_with_category(
     category: str,
     remember: bool = False,
 ) -> None:
+    """Save a transaction and optionally remember the word's category."""
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         if remember:
@@ -145,6 +155,7 @@ async def save_with_category(
 async def month_summary(
     telegram_id: int,
 ) -> tuple[Decimal, Decimal, list[tuple[str, Decimal]]]:
+    """Return month totals and per-category sums."""
     start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
@@ -169,6 +180,7 @@ async def month_summary(
 async def recent_transactions(
     telegram_id: int, limit: int = 10
 ) -> list[tuple[int, str | None, Decimal, str]]:
+    """Return the latest transactions of the user's account."""
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         account_id = account.id
@@ -188,6 +200,7 @@ async def recent_transactions(
 
 
 async def delete_transaction(telegram_id: int, transaction_id: int) -> bool:
+    """Delete a transaction of the user's account; return True if deleted."""
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         transaction = await session.get(Transaction, transaction_id)

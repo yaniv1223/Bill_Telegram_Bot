@@ -1,3 +1,5 @@
+"""Build chart images for the bot."""
+
 from decimal import Decimal
 from io import BytesIO
 
@@ -9,6 +11,7 @@ import matplotlib.pyplot as plt
 
 
 def expenses_pie_chart(by_category: list[tuple[str, Decimal]]) -> bytes:
+    """Return a PNG pie chart of expenses by category."""
     labels = [category for category, _ in by_category]
     values = [float(total) for _, total in by_category]
 
