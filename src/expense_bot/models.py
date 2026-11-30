@@ -35,6 +35,9 @@ class Account(Base):
     name: Mapped[str] = mapped_column(String(50))
     currency: Mapped[str] = mapped_column(String(3), default="ILS")
     invite_code: Mapped[str | None] = mapped_column(String(20))
+    monthly_budget: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    budget_alert_month: Mapped[str | None] = mapped_column(String(7))
+    budget_alert_level: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class Transaction(Base):

@@ -15,11 +15,13 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
-from expense_bot.charts import expenses_pie_chart
+from expense_bot.charts import expenses_pie_chart, monthly_bar_chart
 from expense_bot.db import session_factory
 from expense_bot.exports import transactions_workbook
-from expense_bot.parsers import split_name_and_amount
+from expense_bot.parsers import parse_amount_text, split_name_and_amount
 from expense_bot.repositories import (
+    budget_status,
+    check_budget_alert,
     create_invite_code,
     delete_transaction,
     find_category,
@@ -28,9 +30,11 @@ from expense_bot.repositories import (
     month_start,
     month_summary,
     month_transactions,
+    monthly_expenses,
     recent_transactions,
     save_with_category,
     search_expenses,
+    set_budget,
 )
 
 dp = Dispatcher()
@@ -41,22 +45,22 @@ awaiting_custom: dict[int, tuple[str, Decimal, str]] = {}
 CATEGORIES = ["אוכל", "תחבורה", "קניות", "אחר"]
 
 HELP_BUTTON = "עזרה"
-SEARCH_BUTTON = "חיפוש"
 EXPORT_BUTTON = "ייצוא"
-SEARCH_LIMIT = 20
-SEARCH_HELP_TEXT = "כותבים מצא ואז מילה, למשל: מצא קפה"
+BUDGET_BUTTON = "תקציב"
+MONTHS_CHART_BUTTON = "גרף חודשים"
 MESSAGE_LIMIT = 4096
 
 WELCOME_TEXT = (
     "היי! 👋 אני כאן כדי לעזור לך לדעת לאן הכסף הולך.\n"
     "\n"
-    "למטה יש כפתורים קבועים: סיכום, גרף, אחרונות, טעות, חיפוש, ייצוא ועזרה.\n"
+    "למטה יש כפתורים קבועים: סיכום, גרף, אחרונות, טעות, "
+    "תקציב, גרף חודשים, ייצוא ועזרה.\n"
     "עכשיו נעשה סיור קצר, צעד אחרי צעד 👇"
 )
 
 TOUR_STEPS = [
     (
-        "צעד 1 מתוך 7: הוספת הוצאה או הכנסה 💸\n"
+        "צעד 1 מתוך 8: הוספת הוצאה או הכנסה 💸\n"
         "\n"
         "כותבים: הוצאה או הכנסה, אחר כך שם, ואז סכום.\n"
         "\n"
@@ -69,34 +73,34 @@ TOUR_STEPS = [
         "בפעם הבאה אזכור אותה לבד."
     ),
     (
-        "צעד 2 מתוך 7: סיכום 📊\n"
+        "צעד 2 מתוך 8: סיכום 📊\n"
         "\n"
         "לוחצים על הכפתור סיכום (או כותבים סיכום).\n"
         "תקבל את סך ההוצאות וההכנסות של החודש, "
         "וכמה הוצאת בכל קטגוריה."
     ),
     (
-        "צעד 3 מתוך 7: גרף 🥧\n"
+        "צעד 3 מתוך 8: גרף 🥧\n"
         "\n"
         "לוחצים על הכפתור גרף.\n"
         "תקבל תמונה של עוגה שמראה איך ההוצאות של החודש "
         "מתחלקות בין הקטגוריות, עם אחוזים."
     ),
     (
-        "צעד 4 מתוך 7: אחרונות 🧾\n"
+        "צעד 4 מתוך 8: אחרונות 🧾\n"
         "\n"
         "לוחצים על הכפתור אחרונות.\n"
         "תראה את 10 התנועות האחרונות. "
         "לחיצה על תנועה מוחקת אותה."
     ),
     (
-        "צעד 5 מתוך 7: טעות ↩️\n"
+        "צעד 5 מתוך 8: טעות ↩️\n"
         "\n"
         "התבלבלת בהוצאה האחרונה? לוחצים על טעות.\n"
         "התנועה האחרונה נמחקת, ואז פשוט כותבים אותה שוב נכון."
     ),
     (
-        "צעד 6 מתוך 7: חשבון משותף 👫\n"
+        "צעד 6 מתוך 8: חשבון משותף 👫\n"
         "\n"
         "רוצים לנהל הוצאות יחד? כותבים:\n"
         "ליצור חשבון משותף\n"
@@ -105,14 +109,26 @@ TOUR_STEPS = [
         "להצטרף עם הקוד\n"
     ),
     (
-        "צעד 7 מתוך 7: חיפוש וייצוא 🔎\n"
+        "צעד 7 מתוך 8: סיכום לפי מילה וייצוא 🔎\n"
         "\n"
-        "כותבים מצא ואז מילה, למשל:\n"
-        "מצא קפה\n"
-        "תקבל את ההוצאות שמתאימות ואת הסכום שלהן.\n"
+        "כותבים סיכום ואז מילה, למשל:\n"
+        "סיכום קפה\n"
+        "תקבל את כל ההוצאות של החודש שמתאימות, ואת הסכום שלהן.\n"
         "\n"
         "לוחצים על הכפתור ייצוא ומקבלים קובץ אקסל "
         "עם כל התנועות של החודש."
+    ),
+    (
+        "צעד 8 מתוך 8: תקציב חודשי וגרף חודשים 🎯\n"
+        "\n"
+        "כותבים תקציב ואז סכום, למשל:\n"
+        "תקציב 3000\n"
+        "אתריע כשתגיע ל-80% מהתקציב, ושוב כשתעבור אותו.\n"
+        "לחיצה על הכפתור תקציב מראה כמה הוצאת וכמה נשאר. "
+        "כדי לבטל כותבים: בטל תקציב\n"
+        "\n"
+        "לוחצים על הכפתור גרף חודשים ומקבלים גרף עמודות "
+        "של ההוצאות ב-6 החודשים האחרונים."
     ),
 ]
 
@@ -135,7 +151,8 @@ def main_keyboard() -> ReplyKeyboardMarkup:
                 KeyboardButton(text="טעות"),
             ],
             [
-                KeyboardButton(text=SEARCH_BUTTON),
+                KeyboardButton(text=BUDGET_BUTTON),
+                KeyboardButton(text=MONTHS_CHART_BUTTON),
                 KeyboardButton(text=EXPORT_BUTTON),
                 KeyboardButton(text=HELP_BUTTON),
             ],
@@ -175,6 +192,39 @@ def confirmation_text(kind: str, name: str, price: Decimal) -> str:
     return f"נוספה {label}: {name} בסכום של {price}"
 
 
+def budget_alert_text(level: int, spent: Decimal, budget: Decimal) -> str:
+    """Return the warning sent when spending reaches a budget level."""
+    if level >= 100:
+        return f"🚨 עברת את התקציב החודשי!\nהוצאת {spent:,.2f} מתוך {budget:,.2f}"
+    return (
+        f"⚠️ שים לב: הגעת ל-{level}% מהתקציב החודשי.\n"
+        f"הוצאת {spent:,.2f} מתוך {budget:,.2f}"
+    )
+
+
+def budget_status_text(budget: Decimal | None, spent: Decimal) -> str:
+    """Return the budget, the spending so far this month and what is left."""
+    if budget is None:
+        return "עוד לא הגדרת תקציב חודשי.\nכדי להגדיר כותבים למשל: תקציב 3000"
+    lines = [
+        f"תקציב חודשי: {budget:,.2f}",
+        f"הוצאת החודש: {spent:,.2f}",
+    ]
+    left = budget - spent
+    if left >= 0:
+        lines.append(f"נשאר: {left:,.2f}")
+    else:
+        lines.append(f"חרגת ב: {-left:,.2f}")
+    return "\n".join(lines)
+
+
+async def warn_if_over_budget(message: Message, telegram_id: int) -> None:
+    """Send a budget warning if this expense reached a new level."""
+    alert = await check_budget_alert(telegram_id)
+    if alert is not None:
+        await message.answer(budget_alert_text(*alert))
+
+
 async def save_transaction(message: Message, text: str, kind: str) -> None:
     """Parse the text and save it, asking for a category if unknown."""
     awaiting_custom.pop(message.from_user.id, None)
@@ -206,6 +256,8 @@ async def save_transaction(message: Message, text: str, kind: str) -> None:
 
     await save_with_category(message.from_user.id, name, price, kind, category)
     await message.answer(confirmation_text(kind, name, price))
+    if kind == "expense":
+        await warn_if_over_budget(message, message.from_user.id)
 
 
 @dp.callback_query(F.data.startswith("cat:"))
@@ -231,6 +283,8 @@ async def category_chosen(callback: CallbackQuery) -> None:
     )
     await callback.message.edit_text(confirmation_text(kind, name, price))
     await callback.answer()
+    if kind == "expense":
+        await warn_if_over_budget(callback.message, callback.from_user.id)
 
 
 @dp.message(CommandStart())
@@ -390,26 +444,6 @@ async def undo_last_handler(message: Message) -> None:
     await message.answer("תכניס בבקשה שוב את ההוצאה האחרונה")
 
 
-def search_reply_text(
-    term: str,
-    count: int,
-    total: Decimal,
-    rows: list[tuple[datetime, str | None, str, Decimal]],
-) -> str:
-    """Return the search result message with count, total and latest rows."""
-    if count == 0:
-        return f"לא נמצאו הוצאות עבור: {term}"
-    lines = [f"נמצאו {count} הוצאות עבור: {term}", f"סה״כ: {total:,.2f}", ""]
-    lines.extend(
-        f"{created_at:%d.%m.%y} {note or ''} ({category}) {amount:,.2f}"
-        for created_at, note, category, amount in rows
-    )
-    if count > len(rows):
-        lines.append("")
-        lines.append(f"מוצגות {len(rows)} האחרונות")
-    return "\n".join(lines)
-
-
 def word_summary_lines(
     term: str,
     count: int,
@@ -458,25 +492,6 @@ async def word_summary_handler(message: Message) -> None:
         await message.answer(text)
 
 
-@dp.message(F.text.in_({SEARCH_BUTTON, "מצא"}))
-async def search_help_handler(message: Message) -> None:
-    """Explain how to search."""
-    await message.answer(SEARCH_HELP_TEXT)
-
-
-@dp.message(F.text.startswith("מצא "))
-async def search_handler(message: Message) -> None:
-    """Send the expenses that match the search word and their total."""
-    term = message.text.removeprefix("מצא ").strip()
-    if not term:
-        await message.answer(SEARCH_HELP_TEXT)
-        return
-    count, total, rows = await search_expenses(
-        message.from_user.id, term, limit=SEARCH_LIMIT
-    )
-    await message.answer(search_reply_text(term, count, total, rows))
-
-
 @dp.message(F.text == EXPORT_BUTTON)
 async def export_handler(message: Message) -> None:
     """Send an Excel file with all of this month's transactions."""
@@ -489,6 +504,48 @@ async def export_handler(message: Message) -> None:
     await message.answer_document(
         BufferedInputFile(data, filename=filename),
         caption=f"כל התנועות של החודש ({len(rows)})",
+    )
+
+
+@dp.message(F.text == MONTHS_CHART_BUTTON)
+async def months_chart_handler(message: Message) -> None:
+    """Send a bar chart of the expenses in each of the last 6 months."""
+    months = await monthly_expenses(message.from_user.id)
+    if all(total == 0 for _, total in months):
+        await message.answer("אין הוצאות ב-6 החודשים האחרונים")
+        return
+    image = monthly_bar_chart(months)
+    await message.answer_photo(BufferedInputFile(image, filename="months.png"))
+
+
+@dp.message(F.text == BUDGET_BUTTON)
+async def budget_handler(message: Message) -> None:
+    """Show the monthly budget, the spending so far and what is left."""
+    budget, spent = await budget_status(message.from_user.id)
+    await message.answer(budget_status_text(budget, spent))
+
+
+@dp.message(F.text == "בטל תקציב")
+async def remove_budget_handler(message: Message) -> None:
+    """Remove the monthly budget."""
+    await set_budget(message.from_user.id, None)
+    await message.answer("התקציב החודשי בוטל")
+
+
+@dp.message(F.text.startswith(f"{BUDGET_BUTTON} "))
+async def set_budget_handler(message: Message) -> None:
+    """Set the monthly budget from text like: תקציב 3000 (0 removes it)."""
+    amount = parse_amount_text(message.text.removeprefix(BUDGET_BUTTON).strip())
+    if amount is None or not amount.is_finite() or amount < 0:
+        await message.answer("לא הבנתי את הסכום. כותבים למשל: תקציב 3000")
+        return
+    if amount == 0:
+        await remove_budget_handler(message)
+        return
+    await set_budget(message.from_user.id, amount)
+    budget, spent = await budget_status(message.from_user.id)
+    await message.answer(
+        "התקציב החודשי נשמר ✅\n\n" + budget_status_text(budget, spent)
     )
 
 
@@ -508,3 +565,5 @@ async def custom_category_handler(message: Message) -> None:
         message.from_user.id, name, price, kind, category, remember=True
     )
     await message.answer(confirmation_text(kind, name, price))
+    if kind == "expense":
+        await warn_if_over_budget(message, message.from_user.id)

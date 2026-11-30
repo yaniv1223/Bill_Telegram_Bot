@@ -1,4 +1,4 @@
-"""Read and write users, accounts, rules and transactions."""
+"""Read and write users, accounts, budgets, rules and transactions."""
 
 import secrets
 from datetime import UTC, datetime
@@ -18,6 +18,54 @@ def new_invite_code() -> str:
 def month_start() -> datetime:
     """Return the first moment of the current month in UTC."""
     return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def month_key(moment: datetime | None = None) -> str:
+    """Return the month of the moment (default: now, UTC) as YYYY-MM."""
+    if moment is None:
+        moment = datetime.now(UTC)
+    return f"{moment:%Y-%m}"
+
+
+def last_months(count: int, now: datetime | None = None) -> list[str]:
+    """Return the keys of the last count months, oldest first, ending this month."""
+    if now is None:
+        now = datetime.now(UTC)
+    year, month = now.year, now.month
+    keys = []
+    for _ in range(count):
+        keys.append(f"{year:04d}-{month:02d}")
+        month -= 1
+        if month == 0:
+            year, month = year - 1, 12
+    return keys[::-1]
+
+
+def fill_months(
+    keys: list[str], rows: list[tuple[str, Decimal]]
+) -> list[tuple[str, Decimal]]:
+    """Return one total per month key, using zero for months without rows."""
+    totals = dict(rows)
+    return [(key, Decimal(totals.get(key, 0))) for key in keys]
+
+
+BUDGET_LEVELS = (100, 80)
+
+
+def budget_level(spent: Decimal, budget: Decimal) -> int:
+    """Return the highest warning level (100, 80 or 0) the spending reached."""
+    for level in BUDGET_LEVELS:
+        if spent * 100 >= budget * level:
+            return level
+    return 0
+
+
+def next_budget_alert(spent: Decimal, budget: Decimal, sent_level: int) -> int | None:
+    """Return a new warning level to send, or None if it was already sent."""
+    level = budget_level(spent, budget)
+    if level > sent_level:
+        return level
+    return None
 
 
 def like_pattern(term: str) -> str:
@@ -299,3 +347,88 @@ async def month_transactions(
             .order_by(Transaction.created_at, Transaction.id)
         )
         return [tuple(row) for row in result.all()]
+
+
+async def month_expense_total(session, account_id: int) -> Decimal:
+    """Return the sum of the account's expenses this month."""
+    result = await session.execute(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.account_id == account_id,
+            Transaction.kind == "expense",
+            Transaction.created_at >= month_start(),
+        )
+    )
+    return Decimal(result.scalar_one())
+
+
+async def set_budget(telegram_id: int, amount: Decimal | None) -> None:
+    """Set the account's monthly budget (None removes it) and reset warnings."""
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        account.monthly_budget = amount
+        account.budget_alert_month = None
+        account.budget_alert_level = 0
+        await session.commit()
+
+
+async def budget_status(telegram_id: int) -> tuple[Decimal | None, Decimal]:
+    """Return the account's monthly budget and this month's expenses."""
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        budget = account.monthly_budget
+        spent = await month_expense_total(session, account.id)
+        await session.commit()
+    return budget, spent
+
+
+async def check_budget_alert(
+    telegram_id: int,
+) -> tuple[int, Decimal, Decimal] | None:
+    """Return (level, spent, budget) if a new budget warning is due, else None.
+
+    The sent level is saved on the account, so each warning is sent once a month.
+    """
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        budget = account.monthly_budget
+        if budget is None or budget <= 0:
+            await session.commit()
+            return None
+        spent = await month_expense_total(session, account.id)
+        this_month = month_key()
+        sent_level = 0
+        if account.budget_alert_month == this_month:
+            sent_level = account.budget_alert_level
+        level = next_budget_alert(spent, budget, sent_level)
+        if level is not None:
+            account.budget_alert_month = this_month
+            account.budget_alert_level = level
+        await session.commit()
+    if level is None:
+        return None
+    return level, spent, budget
+
+
+async def monthly_expenses(
+    telegram_id: int, count: int = 6
+) -> list[tuple[str, Decimal]]:
+    """Return the account's total expenses for each of the last count months."""
+    keys = last_months(count)
+    year, month = (int(part) for part in keys[0].split("-"))
+    since = datetime(year, month, 1, tzinfo=UTC)
+    month_column = func.to_char(Transaction.created_at, "YYYY-MM")
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        account_id = account.id
+        await session.commit()
+        result = await session.execute(
+            select(month_column, func.sum(Transaction.amount))
+            .where(
+                Transaction.account_id == account_id,
+                Transaction.kind == "expense",
+                Transaction.created_at >= since,
+            )
+            .group_by(month_column)
+        )
+        rows = [tuple(row) for row in result.all()]
+    return fill_months(keys, rows)

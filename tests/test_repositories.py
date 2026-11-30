@@ -1,12 +1,18 @@
 import re
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy.dialects import postgresql
 
 from expense_bot.repositories import (
+    budget_level,
+    fill_months,
+    last_months,
     like_pattern,
+    month_key,
     month_start,
     new_invite_code,
+    next_budget_alert,
     search_condition,
     summarize_rows,
 )
@@ -96,3 +102,57 @@ def test_search_condition_with_since_filters_date():
     compiled = compile_condition(search_condition(7, "קפה", since=start))
     assert "transactions.created_at >=" in str(compiled)
     assert start in compiled.params.values()
+
+
+def test_budget_level_below_80():
+    assert budget_level(Decimal(799), Decimal(1000)) == 0
+
+
+def test_budget_level_at_80():
+    assert budget_level(Decimal(800), Decimal(1000)) == 80
+
+
+def test_budget_level_at_and_over_100():
+    assert budget_level(Decimal(1000), Decimal(1000)) == 100
+    assert budget_level(Decimal(1500), Decimal(1000)) == 100
+
+
+def test_next_budget_alert_first_time_80():
+    assert next_budget_alert(Decimal(850), Decimal(1000), 0) == 80
+
+
+def test_next_budget_alert_not_twice():
+    assert next_budget_alert(Decimal(900), Decimal(1000), 80) is None
+    assert next_budget_alert(Decimal(1200), Decimal(1000), 100) is None
+
+
+def test_next_budget_alert_80_then_100():
+    assert next_budget_alert(Decimal(1001), Decimal(1000), 80) == 100
+
+
+def test_next_budget_alert_jumps_straight_to_100():
+    assert next_budget_alert(Decimal(1200), Decimal(1000), 0) == 100
+
+
+def test_month_key():
+    assert month_key(datetime(2026, 3, 15, tzinfo=UTC)) == "2026-03"
+
+
+def test_last_months_crosses_year():
+    now = datetime(2026, 2, 10, tzinfo=UTC)
+    assert last_months(4, now) == ["2025-11", "2025-12", "2026-01", "2026-02"]
+
+
+def test_last_months_count():
+    assert len(last_months(6)) == 6
+    assert last_months(6)[-1] == month_key()
+
+
+def test_fill_months_adds_zero_months():
+    keys = ["2026-09", "2026-10", "2026-11"]
+    rows = [("2026-11", Decimal(450)), ("2026-09", Decimal(100))]
+    assert fill_months(keys, rows) == [
+        ("2026-09", Decimal(100)),
+        ("2026-10", Decimal(0)),
+        ("2026-11", Decimal(450)),
+    ]

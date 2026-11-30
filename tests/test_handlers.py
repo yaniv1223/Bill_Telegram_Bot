@@ -41,9 +41,10 @@ def run(coro):
 
 
 @pytest.fixture(autouse=True)
-def clear_state():
+def clear_state(monkeypatch):
     handlers.pending.clear()
     handlers.awaiting_custom.clear()
+    monkeypatch.setattr(handlers, "check_budget_alert", AsyncMock(return_value=None))
 
 
 def test_summary(monkeypatch):
@@ -269,44 +270,6 @@ def test_tour_done_sends_keyboard():
     callback.message.answer.assert_called_once()
 
 
-def test_search_reply_no_results():
-    assert handlers.search_reply_text("קפה", 0, Decimal(0), []) == (
-        "לא נמצאו הוצאות עבור: קפה"
-    )
-
-
-def test_search_reply_shows_total_and_rows():
-    rows = [(datetime(2026, 11, 30, tzinfo=UTC), "קפה", "אוכל", Decimal(15))]
-    text = handlers.search_reply_text("קפה", 1, Decimal(15), rows)
-    assert "נמצאו 1 הוצאות" in text
-    assert "סה״כ: 15.00" in text
-    assert "30.11.26 קפה (אוכל) 15.00" in text
-    assert "מוצגות" not in text
-
-
-def test_search_reply_says_when_rows_are_cut():
-    rows = [(datetime(2026, 11, 30, tzinfo=UTC), "קפה", "אוכל", Decimal(15))] * 20
-    text = handlers.search_reply_text("קפה", 25, Decimal(375), rows)
-    assert "נמצאו 25 הוצאות" in text
-    assert "סה״כ: 375.00" in text
-    assert "מוצגות 20 האחרונות" in text
-
-
-def test_search_handler_calls_repository(monkeypatch):
-    search = AsyncMock(return_value=(0, Decimal(0), []))
-    monkeypatch.setattr(handlers, "search_expenses", search)
-    message = fake_message("מצא קפה")
-    run(handlers.search_handler(message))
-    search.assert_called_once_with(1, "קפה", limit=handlers.SEARCH_LIMIT)
-    assert answer_text(message) == "לא נמצאו הוצאות עבור: קפה"
-
-
-def test_search_button_explains(monkeypatch):
-    message = fake_message("חיפוש")
-    run(handlers.search_help_handler(message))
-    assert answer_text(message) == handlers.SEARCH_HELP_TEXT
-
-
 def test_export_no_transactions(monkeypatch):
     monkeypatch.setattr(handlers, "month_transactions", AsyncMock(return_value=[]))
     message = fake_message("ייצוא")
@@ -376,3 +339,122 @@ def test_word_summary_handler_sends_several_messages(monkeypatch):
     assert message.answer.call_count > 1
     last = message.answer.call_args.args[0]
     assert last.endswith("100 הוצאות, סה״כ: 100.00")
+
+
+def test_budget_status_text_without_budget():
+    assert "עוד לא הגדרת תקציב" in handlers.budget_status_text(None, Decimal(100))
+
+
+def test_budget_status_text_shows_left():
+    text = handlers.budget_status_text(Decimal(3000), Decimal(1200))
+    assert "תקציב חודשי: 3,000.00" in text
+    assert "הוצאת החודש: 1,200.00" in text
+    assert "נשאר: 1,800.00" in text
+
+
+def test_budget_status_text_over_budget():
+    text = handlers.budget_status_text(Decimal(1000), Decimal(1250))
+    assert "חרגת ב: 250.00" in text
+
+
+def test_budget_alert_text_levels():
+    assert "80%" in handlers.budget_alert_text(80, Decimal(850), Decimal(1000))
+    assert "עברת" in handlers.budget_alert_text(100, Decimal(1100), Decimal(1000))
+
+
+def test_set_budget_saves_amount(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    monkeypatch.setattr(
+        handlers, "budget_status", AsyncMock(return_value=(Decimal(3000), Decimal(0)))
+    )
+    message = fake_message("תקציב 3,000")
+    run(handlers.set_budget_handler(message))
+    save.assert_called_once_with(1, Decimal(3000))
+    assert "נשמר" in answer_text(message)
+
+
+def test_set_budget_zero_removes(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    message = fake_message("תקציב 0")
+    run(handlers.set_budget_handler(message))
+    save.assert_called_once_with(1, None)
+    assert answer_text(message) == "התקציב החודשי בוטל"
+
+
+def test_set_budget_invalid_amount(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    message = fake_message("תקציב הרבה")
+    run(handlers.set_budget_handler(message))
+    save.assert_not_called()
+    assert "לא הבנתי" in answer_text(message)
+
+
+def test_remove_budget(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    message = fake_message("בטל תקציב")
+    run(handlers.remove_budget_handler(message))
+    save.assert_called_once_with(1, None)
+
+
+def test_budget_handler_shows_status(monkeypatch):
+    monkeypatch.setattr(
+        handlers,
+        "budget_status",
+        AsyncMock(return_value=(Decimal(2000), Decimal(500))),
+    )
+    message = fake_message("תקציב")
+    run(handlers.budget_handler(message))
+    assert "נשאר: 1,500.00" in answer_text(message)
+
+
+def test_expense_sends_budget_warning(monkeypatch):
+    patch_category_lookup(monkeypatch, "אוכל")
+    monkeypatch.setattr(handlers, "save_with_category", AsyncMock())
+    monkeypatch.setattr(
+        handlers,
+        "check_budget_alert",
+        AsyncMock(return_value=(80, Decimal(850), Decimal(1000))),
+    )
+    message = fake_message()
+    run(handlers.save_transaction(message, "קפה 15", "expense"))
+    assert "80%" in answer_text(message)
+
+
+def test_income_does_not_check_budget(monkeypatch):
+    monkeypatch.setattr(handlers, "save_with_category", AsyncMock())
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(handlers, "check_budget_alert", check)
+    run(handlers.save_transaction(fake_message(), "משכורת 8000", "income"))
+    check.assert_not_called()
+
+
+def test_category_button_checks_budget(monkeypatch):
+    monkeypatch.setattr(handlers, "save_with_category", AsyncMock())
+    check = AsyncMock(return_value=(100, Decimal(1100), Decimal(1000)))
+    monkeypatch.setattr(handlers, "check_budget_alert", check)
+    handlers.pending[(1, 99)] = ("קפה", Decimal(15), "expense")
+    callback = fake_callback("cat:אוכל")
+    run(handlers.category_chosen(callback))
+    assert "עברת" in callback.message.answer.call_args.args[0]
+
+
+def test_months_chart_no_expenses(monkeypatch):
+    months = [("2026-10", Decimal(0)), ("2026-11", Decimal(0))]
+    monkeypatch.setattr(handlers, "monthly_expenses", AsyncMock(return_value=months))
+    message = fake_message("גרף חודשים")
+    run(handlers.months_chart_handler(message))
+    assert "אין הוצאות" in answer_text(message)
+    message.answer_photo.assert_not_called()
+
+
+def test_months_chart_sends_photo(monkeypatch):
+    months = [("2026-10", Decimal(0)), ("2026-11", Decimal(450))]
+    monkeypatch.setattr(handlers, "monthly_expenses", AsyncMock(return_value=months))
+    monkeypatch.setattr(handlers, "monthly_bar_chart", lambda rows: b"png")
+    message = fake_message("גרף חודשים")
+    run(handlers.months_chart_handler(message))
+    message.answer_photo.assert_called_once()
