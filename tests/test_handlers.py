@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,6 +15,7 @@ def fake_message(text="", user_id=1):
     message.chat.id = user_id
     message.answer = AsyncMock(return_value=MagicMock(message_id=99))
     message.answer_photo = AsyncMock()
+    message.answer_document = AsyncMock()
     return message
 
 
@@ -265,3 +267,112 @@ def test_tour_done_sends_keyboard():
     run(handlers.tour_step(callback))
     callback.message.edit_text.assert_called_once_with(handlers.TOUR_DONE_TEXT)
     callback.message.answer.assert_called_once()
+
+
+def test_search_reply_no_results():
+    assert handlers.search_reply_text("קפה", 0, Decimal(0), []) == (
+        "לא נמצאו הוצאות עבור: קפה"
+    )
+
+
+def test_search_reply_shows_total_and_rows():
+    rows = [(datetime(2026, 11, 30, tzinfo=UTC), "קפה", "אוכל", Decimal(15))]
+    text = handlers.search_reply_text("קפה", 1, Decimal(15), rows)
+    assert "נמצאו 1 הוצאות" in text
+    assert "סה״כ: 15.00" in text
+    assert "30.11.26 קפה (אוכל) 15.00" in text
+    assert "מוצגות" not in text
+
+
+def test_search_reply_says_when_rows_are_cut():
+    rows = [(datetime(2026, 11, 30, tzinfo=UTC), "קפה", "אוכל", Decimal(15))] * 20
+    text = handlers.search_reply_text("קפה", 25, Decimal(375), rows)
+    assert "נמצאו 25 הוצאות" in text
+    assert "סה״כ: 375.00" in text
+    assert "מוצגות 20 האחרונות" in text
+
+
+def test_search_handler_calls_repository(monkeypatch):
+    search = AsyncMock(return_value=(0, Decimal(0), []))
+    monkeypatch.setattr(handlers, "search_expenses", search)
+    message = fake_message("מצא קפה")
+    run(handlers.search_handler(message))
+    search.assert_called_once_with(1, "קפה", limit=handlers.SEARCH_LIMIT)
+    assert answer_text(message) == "לא נמצאו הוצאות עבור: קפה"
+
+
+def test_search_button_explains(monkeypatch):
+    message = fake_message("חיפוש")
+    run(handlers.search_help_handler(message))
+    assert answer_text(message) == handlers.SEARCH_HELP_TEXT
+
+
+def test_export_no_transactions(monkeypatch):
+    monkeypatch.setattr(handlers, "month_transactions", AsyncMock(return_value=[]))
+    message = fake_message("ייצוא")
+    run(handlers.export_handler(message))
+    assert answer_text(message) == "אין תנועות החודש"
+    message.answer_document.assert_not_called()
+
+
+def test_export_sends_xlsx(monkeypatch):
+    rows = [(datetime(2026, 11, 5, tzinfo=UTC), "expense", "אוכל", Decimal(15), "קפה")]
+    monkeypatch.setattr(handlers, "month_transactions", AsyncMock(return_value=rows))
+    monkeypatch.setattr(handlers, "transactions_workbook", lambda rows: b"xlsx")
+    message = fake_message("ייצוא")
+    run(handlers.export_handler(message))
+    message.answer_document.assert_called_once()
+    document = message.answer_document.call_args.args[0]
+    assert document.filename.endswith(".xlsx")
+
+
+def test_word_summary_lines_list_all_rows_and_total():
+    rows = [
+        (datetime(2026, 11, day, tzinfo=UTC), "קפה", "אוכל", Decimal(15))
+        for day in range(1, 31)
+    ]
+    lines = handlers.word_summary_lines("קפה", 30, Decimal(450), rows)
+    assert lines[0] == "סיכום החודש עבור: קפה"
+    assert sum("קפה (אוכל) 15.00" in line for line in lines) == 30
+    assert lines[-1] == "30 הוצאות, סה״כ: 450.00"
+
+
+def test_word_summary_lines_no_results():
+    assert handlers.word_summary_lines("קפה", 0, Decimal(0), []) == [
+        "אין החודש הוצאות עבור: קפה"
+    ]
+
+
+def test_split_message_keeps_short_text_together():
+    assert handlers.split_message(["a", "b", "c"]) == ["a\nb\nc"]
+
+
+def test_split_message_splits_long_text():
+    lines = ["x" * 40] * 300
+    messages = handlers.split_message(lines, limit=4096)
+    assert len(messages) > 1
+    assert all(len(text) <= 4096 for text in messages)
+    assert "\n".join(messages).split("\n") == lines
+
+
+def test_word_summary_handler_uses_month_and_no_limit(monkeypatch):
+    search = AsyncMock(return_value=(0, Decimal(0), []))
+    monkeypatch.setattr(handlers, "search_expenses", search)
+    message = fake_message("סיכום קפה")
+    run(handlers.word_summary_handler(message))
+    args = search.call_args
+    assert args.args == (1, "קפה")
+    assert args.kwargs["limit"] is None
+    assert args.kwargs["since"].day == 1
+    assert answer_text(message) == "אין החודש הוצאות עבור: קפה"
+
+
+def test_word_summary_handler_sends_several_messages(monkeypatch):
+    rows = [(datetime(2026, 11, 5, tzinfo=UTC), "x" * 150, "אוכל", Decimal(1))] * 100
+    search = AsyncMock(return_value=(100, Decimal(100), rows))
+    monkeypatch.setattr(handlers, "search_expenses", search)
+    message = fake_message("סיכום x")
+    run(handlers.word_summary_handler(message))
+    assert message.answer.call_count > 1
+    last = message.answer.call_args.args[0]
+    assert last.endswith("100 הוצאות, סה״כ: 100.00")

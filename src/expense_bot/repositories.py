@@ -4,7 +4,7 @@ import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from expense_bot.db import session_factory
 from expense_bot.models import Account, AccountMember, CategoryRule, Transaction, User
@@ -13,6 +13,33 @@ from expense_bot.models import Account, AccountMember, CategoryRule, Transaction
 def new_invite_code() -> str:
     """Return a new random invite code."""
     return secrets.token_hex(4)
+
+
+def month_start() -> datetime:
+    """Return the first moment of the current month in UTC."""
+    return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def like_pattern(term: str) -> str:
+    """Return an ILIKE pattern that finds the term anywhere in the text."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def search_condition(account_id: int, term: str, since: datetime | None = None):
+    """Return the filter for account expenses whose note or category match."""
+    pattern = like_pattern(term)
+    condition = and_(
+        Transaction.account_id == account_id,
+        Transaction.kind == "expense",
+        or_(
+            Transaction.note.ilike(pattern, escape="\\"),
+            Transaction.category.ilike(pattern, escape="\\"),
+        ),
+    )
+    if since is not None:
+        condition = and_(condition, Transaction.created_at >= since)
+    return condition
 
 
 def summarize_rows(
@@ -156,7 +183,7 @@ async def month_summary(
     telegram_id: int,
 ) -> tuple[Decimal, Decimal, list[tuple[str, Decimal]]]:
     """Return month totals and per-category sums."""
-    start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = month_start()
     async with session_factory() as session:
         account = await get_or_create_account(session, telegram_id)
         account_id = account.id
@@ -210,3 +237,65 @@ async def delete_transaction(telegram_id: int, transaction_id: int) -> bool:
         await session.delete(transaction)
         await session.commit()
         return True
+
+
+async def search_expenses(
+    telegram_id: int,
+    term: str,
+    limit: int | None = 20,
+    since: datetime | None = None,
+) -> tuple[int, Decimal, list[tuple[datetime, str | None, str, Decimal]]]:
+    """Return count, total and latest rows of the expenses matching the term.
+
+    A limit of None returns all rows; since keeps only rows from that time on.
+    """
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        account_id = account.id
+        await session.commit()
+        condition = search_condition(account_id, term, since)
+        totals = await session.execute(
+            select(
+                func.count(Transaction.id),
+                func.coalesce(func.sum(Transaction.amount), 0),
+            ).where(condition)
+        )
+        count, total = totals.one()
+        result = await session.execute(
+            select(
+                Transaction.created_at,
+                Transaction.note,
+                Transaction.category,
+                Transaction.amount,
+            )
+            .where(condition)
+            .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+            .limit(limit)
+        )
+        rows = [tuple(row) for row in result.all()]
+    return count, Decimal(total), rows
+
+
+async def month_transactions(
+    telegram_id: int,
+) -> list[tuple[datetime, str, str, Decimal, str | None]]:
+    """Return all transactions of the current month, oldest first."""
+    async with session_factory() as session:
+        account = await get_or_create_account(session, telegram_id)
+        account_id = account.id
+        await session.commit()
+        result = await session.execute(
+            select(
+                Transaction.created_at,
+                Transaction.kind,
+                Transaction.category,
+                Transaction.amount,
+                Transaction.note,
+            )
+            .where(
+                Transaction.account_id == account_id,
+                Transaction.created_at >= month_start(),
+            )
+            .order_by(Transaction.created_at, Transaction.id)
+        )
+        return [tuple(row) for row in result.all()]

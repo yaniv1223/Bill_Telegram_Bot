@@ -1,7 +1,15 @@
 import re
 from decimal import Decimal
 
-from expense_bot.repositories import new_invite_code, summarize_rows
+from sqlalchemy.dialects import postgresql
+
+from expense_bot.repositories import (
+    like_pattern,
+    month_start,
+    new_invite_code,
+    search_condition,
+    summarize_rows,
+)
 
 
 def test_invite_code_is_8_hex_chars():
@@ -44,3 +52,47 @@ def test_summarize_rows_income_not_in_categories():
 
 def test_summarize_rows_empty():
     assert summarize_rows([]) == (Decimal(0), Decimal(0), [])
+
+
+def compile_condition(condition):
+    return condition.compile(dialect=postgresql.dialect())
+
+
+def test_like_pattern_wraps_term():
+    assert like_pattern("קפה") == "%קפה%"
+
+
+def test_like_pattern_escapes_wildcards():
+    assert like_pattern("50%_off") == "%50\\%\\_off%"
+
+
+def test_search_condition_uses_ilike_on_note_and_category():
+    sql = str(compile_condition(search_condition(7, "קפה")))
+    assert "transactions.note ILIKE" in sql
+    assert "transactions.category ILIKE" in sql
+    assert " OR " in sql
+
+
+def test_search_condition_filters_account_and_expenses():
+    params = compile_condition(search_condition(7, "קפה")).params
+    values = set(params.values())
+    assert 7 in values
+    assert "expense" in values
+    assert "%קפה%" in values
+
+
+def test_month_start_is_first_day_midnight():
+    start = month_start()
+    assert (start.day, start.hour, start.minute, start.second) == (1, 0, 0, 0)
+
+
+def test_search_condition_without_since_has_no_date_filter():
+    sql = str(compile_condition(search_condition(7, "קפה")))
+    assert "created_at" not in sql
+
+
+def test_search_condition_with_since_filters_date():
+    start = month_start()
+    compiled = compile_condition(search_condition(7, "קפה", since=start))
+    assert "transactions.created_at >=" in str(compiled)
+    assert start in compiled.params.values()

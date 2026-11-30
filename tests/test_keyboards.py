@@ -18,7 +18,7 @@ def inline_data(markup):
 
 def test_main_keyboard_buttons():
     texts = button_texts(main_keyboard())
-    for text in ["סיכום", "גרף", "אחרונות", "טעות", HELP_BUTTON]:
+    for text in ["סיכום", "גרף", "אחרונות", "טעות", "חיפוש", "ייצוא", HELP_BUTTON]:
         assert text in texts
 
 
