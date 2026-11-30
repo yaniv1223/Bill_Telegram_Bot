@@ -272,7 +272,7 @@ def test_tour_done_sends_keyboard():
 
 def test_export_no_transactions(monkeypatch):
     monkeypatch.setattr(handlers, "month_transactions", AsyncMock(return_value=[]))
-    message = fake_message("ייצוא")
+    message = fake_message("אקסל")
     run(handlers.export_handler(message))
     assert answer_text(message) == "אין תנועות החודש"
     message.answer_document.assert_not_called()
@@ -282,7 +282,7 @@ def test_export_sends_xlsx(monkeypatch):
     rows = [(datetime(2026, 11, 5, tzinfo=UTC), "expense", "אוכל", Decimal(15), "קפה")]
     monkeypatch.setattr(handlers, "month_transactions", AsyncMock(return_value=rows))
     monkeypatch.setattr(handlers, "transactions_workbook", lambda rows: b"xlsx")
-    message = fake_message("ייצוא")
+    message = fake_message("אקסל")
     run(handlers.export_handler(message))
     message.answer_document.assert_called_once()
     document = message.answer_document.call_args.args[0]

@@ -25,7 +25,7 @@ def test_main_keyboard_buttons():
         "טעות",
         "תקציב",
         "גרף חודשים",
-        "ייצוא",
+        "אקסל",
         HELP_BUTTON,
     ]:
         assert text in texts
