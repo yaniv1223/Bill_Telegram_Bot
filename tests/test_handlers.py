@@ -458,3 +458,117 @@ def test_months_chart_sends_photo(monkeypatch):
     message = fake_message("גרף חודשים")
     run(handlers.months_chart_handler(message))
     message.answer_photo.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("words", "text"),
+    [
+        (handlers.SUMMARY_WORDS, "итог"),
+        (handlers.SUMMARY_WORDS, "Итог"),
+        (handlers.SUMMARY_WORDS, "סיכום"),
+        (handlers.CHART_WORDS, "ГРАФИК"),
+        (handlers.RECENT_WORDS, "Последние"),
+        (handlers.UNDO_WORDS, "ошибка"),
+        (handlers.MONTHS_CHART_WORDS, "График месяцы"),
+        (handlers.MONTHS_CHART_WORDS, "גרף חודשים"),
+        (handlers.BUDGET_WORDS, "Бюджет"),
+        (handlers.EXPORT_WORDS, "Эксель"),
+        (handlers.EXPORT_WORDS, "אקסל"),
+    ],
+)
+def test_text_is_matches_hebrew_and_russian(words, text):
+    assert handlers.text_is(words).resolve(fake_message(text))
+
+
+@pytest.mark.parametrize(
+    ("words", "text"),
+    [
+        (handlers.SUMMARY_WORDS, "итоги"),
+        (handlers.SUMMARY_WORDS, "итог кофе"),
+        (handlers.CHART_WORDS, "график месяцы"),
+        (handlers.BUDGET_WORDS, "бюджет 3000"),
+    ],
+)
+def test_text_is_rejects_other_text(words, text):
+    assert not handlers.text_is(words).resolve(fake_message(text))
+
+
+def test_text_is_rejects_message_without_text():
+    message = fake_message()
+    message.text = None
+    assert not handlers.text_is(handlers.SUMMARY_WORDS).resolve(message)
+
+
+@pytest.mark.parametrize(
+    ("words", "text", "rest"),
+    [
+        (handlers.EXPENSE_WORDS, "расход кофе 15", "кофе 15"),
+        (handlers.EXPENSE_WORDS, "Расход Кофе 15", "Кофе 15"),
+        (handlers.EXPENSE_WORDS, "הוצאה קפה 15", "קפה 15"),
+        (handlers.INCOME_WORDS, "доход зарплата 8000", "зарплата 8000"),
+        (handlers.INCOME_WORDS, "הכנסה משכורת 8000", "משכורת 8000"),
+        (handlers.SUMMARY_WORDS, "ИТОГ кофе", "кофе"),
+        (handlers.BUDGET_WORDS, "бюджет 3000", "3000"),
+    ],
+)
+def test_command_rest_returns_text_after_word(words, text, rest):
+    assert handlers.command_rest(text, words) == rest
+    assert handlers.text_starts(words).resolve(fake_message(text))
+
+
+@pytest.mark.parametrize("text", ["расход", "расходы кофе 15", "кофе 15", None])
+def test_command_rest_none_without_word(text):
+    assert handlers.command_rest(text, handlers.EXPENSE_WORDS) is None
+
+
+def test_russian_expense_saved(monkeypatch):
+    patch_category_lookup(monkeypatch, "אוכל")
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "save_with_category", save)
+    message = fake_message("Расход кофе 15")
+    run(handlers.expense_text_handler(message))
+    save.assert_called_once_with(1, "кофе", Decimal(15), "expense", "אוכל")
+
+
+def test_russian_income_saved(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "save_with_category", save)
+    message = fake_message("доход зарплата 8000")
+    run(handlers.income_text_handler(message))
+    save.assert_called_once_with(1, "зарплата", Decimal(8000), "income", "הכנסה")
+
+
+def test_hebrew_expense_still_saved(monkeypatch):
+    patch_category_lookup(monkeypatch, "אוכל")
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "save_with_category", save)
+    message = fake_message("הוצאה קפה 15")
+    run(handlers.expense_text_handler(message))
+    save.assert_called_once_with(1, "קפה", Decimal(15), "expense", "אוכל")
+
+
+def test_russian_word_summary(monkeypatch):
+    search = AsyncMock(return_value=(0, Decimal(0), []))
+    monkeypatch.setattr(handlers, "search_expenses", search)
+    message = fake_message("итог кофе")
+    run(handlers.word_summary_handler(message))
+    assert search.call_args.args == (1, "кофе")
+
+
+def test_russian_set_budget(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    monkeypatch.setattr(
+        handlers, "budget_status", AsyncMock(return_value=(Decimal(3000), Decimal(0)))
+    )
+    message = fake_message("Бюджет 3000")
+    run(handlers.set_budget_handler(message))
+    save.assert_called_once_with(1, Decimal(3000))
+
+
+def test_russian_set_budget_zero_removes(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(handlers, "set_budget", save)
+    message = fake_message("бюджет 0")
+    run(handlers.set_budget_handler(message))
+    save.assert_called_once_with(1, None)

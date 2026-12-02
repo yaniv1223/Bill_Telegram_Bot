@@ -50,6 +50,16 @@ BUDGET_BUTTON = "תקציב"
 MONTHS_CHART_BUTTON = "גרף חודשים"
 MESSAGE_LIMIT = 4096
 
+SUMMARY_WORDS = ("סיכום", "итог")
+CHART_WORDS = ("גרף", "график")
+RECENT_WORDS = ("אחרונות", "последние")
+UNDO_WORDS = ("טעות", "ошибка")
+MONTHS_CHART_WORDS = (MONTHS_CHART_BUTTON, "график месяцы")
+BUDGET_WORDS = (BUDGET_BUTTON, "бюджет")
+EXPORT_WORDS = (EXPORT_BUTTON, "эксель")
+EXPENSE_WORDS = ("הוצאה", "расход")
+INCOME_WORDS = ("הכנסה", "доход")
+
 WELCOME_TEXT = (
     "היי! 👋 אני כאן כדי לעזור לך לדעת לאן הכסף הולך.\n"
     "\n"
@@ -138,6 +148,34 @@ TOUR_DONE_TEXT = (
     "הכפתורים מחכים לך למטה. "
     "בכל רגע אפשר ללחוץ על עזרה כדי לראות את הסיור שוב."
 )
+
+
+def is_command(text: str | None, words: tuple[str, ...]) -> bool:
+    """Return True if the text is exactly one of the words, ignoring case."""
+    if not text:
+        return False
+    return text.lower() in words
+
+
+def command_rest(text: str | None, words: tuple[str, ...]) -> str | None:
+    """Return the text after a leading command word and a space, or None."""
+    if not text:
+        return None
+    lower = text.lower()
+    for word in words:
+        if lower.startswith(f"{word} "):
+            return text[len(word) + 1 :]
+    return None
+
+
+def text_is(words: tuple[str, ...]):
+    """Return a filter that matches text equal to one of the words."""
+    return F.text.func(lambda text: is_command(text, words))
+
+
+def text_starts(words: tuple[str, ...]):
+    """Return a filter that matches text starting with one of the words."""
+    return F.text.func(lambda text: command_rest(text, words) is not None)
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
@@ -321,16 +359,18 @@ async def tour_step(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@dp.message(F.text.startswith("הוצאה "))
+@dp.message(text_starts(EXPENSE_WORDS))
 async def expense_text_handler(message: Message) -> None:
     """Save an expense written as free text."""
-    await save_transaction(message, message.text.removeprefix("הוצאה "), "expense")
+    text = command_rest(message.text, EXPENSE_WORDS) or ""
+    await save_transaction(message, text, "expense")
 
 
-@dp.message(F.text.startswith("הכנסה "))
+@dp.message(text_starts(INCOME_WORDS))
 async def income_text_handler(message: Message) -> None:
     """Save an income written as free text."""
-    await save_transaction(message, message.text.removeprefix("הכנסה "), "income")
+    text = command_rest(message.text, INCOME_WORDS) or ""
+    await save_transaction(message, text, "income")
 
 
 @dp.message(F.text == "ליצור חשבון משותף")
@@ -357,7 +397,7 @@ async def join_shared_account(message: Message) -> None:
         await message.answer("הקוד לא נמצא. בדוק אותו ונסה שוב.")
 
 
-@dp.message(F.text == "סיכום")
+@dp.message(text_is(SUMMARY_WORDS))
 async def summary_handler(message: Message) -> None:
     """Send the month summary."""
     expenses, income, by_category = await month_summary(message.from_user.id)
@@ -373,7 +413,7 @@ async def summary_handler(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
-@dp.message(F.text == "גרף")
+@dp.message(text_is(CHART_WORDS))
 async def chart_handler(message: Message) -> None:
     """Send a pie chart of this month's expenses."""
     _, _, by_category = await month_summary(message.from_user.id)
@@ -402,7 +442,7 @@ def recent_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-@dp.message(F.text == "אחרונות")
+@dp.message(text_is(RECENT_WORDS))
 async def recent_handler(message: Message) -> None:
     """Send the latest transactions with delete buttons."""
     rows = await recent_transactions(message.from_user.id)
@@ -433,7 +473,7 @@ async def delete_chosen(callback: CallbackQuery) -> None:
     await callback.answer("נמחק")
 
 
-@dp.message(F.text == "טעות")
+@dp.message(text_is(UNDO_WORDS))
 async def undo_last_handler(message: Message) -> None:
     """Delete the latest transaction and ask to enter it again."""
     rows = await recent_transactions(message.from_user.id, limit=1)
@@ -478,10 +518,10 @@ def split_message(lines: list[str], limit: int = MESSAGE_LIMIT) -> list[str]:
     return messages
 
 
-@dp.message(F.text.startswith("סיכום "))
+@dp.message(text_starts(SUMMARY_WORDS))
 async def word_summary_handler(message: Message) -> None:
     """Send this month's full list of expenses for a word, with the total."""
-    term = message.text.removeprefix("סיכום ").strip()
+    term = (command_rest(message.text, SUMMARY_WORDS) or "").strip()
     if not term:
         await summary_handler(message)
         return
@@ -492,7 +532,7 @@ async def word_summary_handler(message: Message) -> None:
         await message.answer(text)
 
 
-@dp.message(F.text == EXPORT_BUTTON)
+@dp.message(text_is(EXPORT_WORDS))
 async def export_handler(message: Message) -> None:
     """Send an Excel file with all of this month's transactions."""
     rows = await month_transactions(message.from_user.id)
@@ -507,7 +547,7 @@ async def export_handler(message: Message) -> None:
     )
 
 
-@dp.message(F.text == MONTHS_CHART_BUTTON)
+@dp.message(text_is(MONTHS_CHART_WORDS))
 async def months_chart_handler(message: Message) -> None:
     """Send a bar chart of the expenses in each of the last 6 months."""
     months = await monthly_expenses(message.from_user.id)
@@ -518,7 +558,7 @@ async def months_chart_handler(message: Message) -> None:
     await message.answer_photo(BufferedInputFile(image, filename="months.png"))
 
 
-@dp.message(F.text == BUDGET_BUTTON)
+@dp.message(text_is(BUDGET_WORDS))
 async def budget_handler(message: Message) -> None:
     """Show the monthly budget, the spending so far and what is left."""
     budget, spent = await budget_status(message.from_user.id)
@@ -532,10 +572,11 @@ async def remove_budget_handler(message: Message) -> None:
     await message.answer("התקציב החודשי בוטל")
 
 
-@dp.message(F.text.startswith(f"{BUDGET_BUTTON} "))
+@dp.message(text_starts(BUDGET_WORDS))
 async def set_budget_handler(message: Message) -> None:
     """Set the monthly budget from text like: תקציב 3000 (0 removes it)."""
-    amount = parse_amount_text(message.text.removeprefix(BUDGET_BUTTON).strip())
+    rest = command_rest(message.text, BUDGET_WORDS) or ""
+    amount = parse_amount_text(rest.strip())
     if amount is None or not amount.is_finite() or amount < 0:
         await message.answer("לא הבנתי את הסכום. כותבים למשל: תקציב 3000")
         return
